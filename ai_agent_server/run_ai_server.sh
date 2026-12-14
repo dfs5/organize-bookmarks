@@ -171,10 +171,16 @@ case "$1" in
 
     echo "🚀 Starting AI Agent server in background on port $PORT..."
     if [ $# -eq 0 ] && [ -f "$PLIST_FILE" ]; then
+      if launchctl print "gui/$(id -u)/$PLIST_LABEL" 2>/dev/null | grep -q "EX_CONFIG\|spawn scheduled"; then
+        launchctl bootout "gui/$(id -u)/$PLIST_LABEL" 2>/dev/null || launchctl unload "$PLIST_FILE" 2>/dev/null || true
+      fi
       launchctl bootstrap "gui/$(id -u)" "$PLIST_FILE" 2>/dev/null || launchctl load "$PLIST_FILE" 2>/dev/null || true
-      launchctl kickstart -k "gui/$(id -u)/$PLIST_LABEL" 2>/dev/null || true
-      sleep 1
-      NEW_PID=$(lsof -ti :$PORT 2>/dev/null | head -n1)
+      ( launchctl kickstart -k "gui/$(id -u)/$PLIST_LABEL" >/dev/null 2>&1 & )
+      for _ in {1..10}; do
+        sleep 0.3
+        NEW_PID=$(lsof -ti :$PORT 2>/dev/null | head -n1)
+        [ -n "$NEW_PID" ] && break
+      done
       if [ -n "$NEW_PID" ]; then
         echo "$NEW_PID" > "$PID_FILE"
         echo "✅ Server started via LaunchAgent ($PLIST_LABEL)! PID: $NEW_PID"

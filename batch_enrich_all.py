@@ -11,7 +11,7 @@ to match the high-quality gold standard of the F5 AI Gateway entry:
    protocols, versions, and operational workflows.
 4. Correct 2-element hierarchy matching the 9 Strategic Pillars.
 5. Structured tags (products, topics, source_types).
-6. Strict requires_vpn = True ONLY if f5net.com in netloc.
+6. Strict requires_vpn = True ONLY if f5net.com or f5-cloud-demo.com in netloc.
 7. is_official_f5 boolean.
 """
 

@@ -185,12 +185,15 @@ def clean_title(title, url):
     
     return t
 
+VPN_DOMAINS = ("f5net.com", "f5-cloud-demo.com")
+
 def is_vpn_url(url, legacy_path_str=""):
     try:
         netloc = urlparse(url).netloc.lower()
-        return "f5net.com" in netloc
+        return any(d in netloc for d in VPN_DOMAINS)
     except Exception:
-        return "f5net.com" in url.lower()
+        u = url.lower()
+        return any(d in u for d in VPN_DOMAINS)
 
 
 def assign_hierarchy(bm, force=False):

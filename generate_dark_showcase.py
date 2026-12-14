@@ -635,7 +635,7 @@ def render_card(b, is_recent=False):
     summary_text = b.get("content_summary") or b.get("description", "")
     notes_text = (b.get("notes") or "").strip()
     vpn_kw = "vpn-required vpn internal" if is_vpn else "public"
-    search_blob = f"{b['title']} {b.get('description', '')} {notes_text} {summary_text} {b['url']} {vpn_kw} {' '.join(prods)} {' '.join(topics)} {' '.join(stypes)}".lower()
+    search_blob = f"{b['title']} {b.get('description', '')} {notes_text} {b['url']} {vpn_kw} {' '.join(prods)} {' '.join(topics)} {' '.join(stypes)}".lower()
     
     tag_html = ""
     if is_vpn:
@@ -680,6 +680,19 @@ def render_card(b, is_recent=False):
           <!-- HIDDEN AI CONTEXT FOR IN-BROWSER SEMANTIC RETRIEVAL -->
           <div class="bm-hidden-summary" style="display: none;" data-ai-context="true" aria-hidden="true">{esc(summary_text)}</div>
         </a>
+"""
+
+# Ranked Search Results Section (shown at top when a search query is active)
+html += """
+  <section class="pillar-section search-results-section" id="search-results-section" style="display: none;">
+    <div class="pillar-header">
+      <h2 class="pillar-title" id="searchResultsTitle">🔍 Top Search Results</h2>
+      <span class="pillar-count" id="searchResultsCount">0 bookmarks</span>
+    </div>
+    <div class="subcat-section">
+      <div class="bookmark-grid" id="searchResultsGrid"></div>
+    </div>
+  </section>
 """
 
 # Recently Added Section
@@ -2654,73 +2667,230 @@ html += r"""
 
 <script>
   const searchInput = document.getElementById('searchInput');
-  let cards = document.querySelectorAll('.bookmark-card');
-  let sections = document.querySelectorAll('.subcat-section');
-  let pillars = document.querySelectorAll('.pillar-section');
+  const searchResultsSection = document.getElementById('search-results-section');
+  const searchResultsTitle = document.getElementById('searchResultsTitle');
+  const searchResultsCount = document.getElementById('searchResultsCount');
+  const searchResultsGrid = document.getElementById('searchResultsGrid');
+  let cards = document.querySelectorAll('.bookmark-card:not([data-search-clone="true"])');
+  let sections = document.querySelectorAll('.pillar-section:not(#search-results-section) .subcat-section');
+  let pillars = document.querySelectorAll('.pillar-section:not(#search-results-section)');
   function refreshCardsList() {
-    cards = document.querySelectorAll('.bookmark-card');
-    sections = document.querySelectorAll('.subcat-section');
-    pillars = document.querySelectorAll('.pillar-section');
+    cards = document.querySelectorAll('.bookmark-card:not([data-search-clone="true"])');
+    sections = document.querySelectorAll('.pillar-section:not(#search-results-section) .subcat-section');
+    pillars = document.querySelectorAll('.pillar-section:not(#search-results-section)');
   }
   const pills = document.querySelectorAll('.pill');
 
   let currentFilter = 'all';
   let aiFilteredUrls = null;
 
+  function escapeRegexToken(str) {
+    return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+
+  function computeSearchScore(card, q, queryTokens) {
+    const title = (card.querySelector('.bm-title')?.textContent || '').toLowerCase().trim();
+    const desc = (card.querySelector('.bm-desc')?.textContent || '').toLowerCase();
+    const notes = (card.getAttribute('data-notes') || '').toLowerCase();
+    const url = (card.getAttribute('href') || '').toLowerCase();
+    const prods = (card.getAttribute('data-prods') || '').toLowerCase();
+    const topics = (card.getAttribute('data-topics') || '').toLowerCase();
+    const visits = parseInt(card.getAttribute('data-visits') || '0', 10);
+
+    let score = 0;
+
+    if (title === q) {
+      score += 1000;
+    } else if (title.startsWith(q)) {
+      score += 500;
+    } else if (title.includes(q)) {
+      score += 300;
+    }
+
+    if (url.includes(q)) score += 150;
+    if (notes.includes(q)) score += 100;
+    if (desc.includes(q)) score += 60;
+
+    let allTokensInTitle = true;
+    for (const t of queryTokens) {
+      const wordRe = new RegExp(`\\b${escapeRegexToken(t)}\\b`, 'i');
+      if (title.includes(t)) {
+        score += wordRe.test(title) ? 120 : 80;
+      } else {
+        allTokensInTitle = false;
+      }
+      if (url.includes(t)) score += 35;
+      if (notes.includes(t)) score += 30;
+      if (prods.includes(t) || topics.includes(t)) score += 25;
+      if (desc.includes(t)) score += 15;
+    }
+
+    if (allTokensInTitle && queryTokens.length > 1) {
+      score += 180;
+    }
+
+    // Small popularity tie-breaker without overriding stronger textual relevance
+    score += Math.min(visits, 20);
+    return score;
+  }
+
+  function cardMatchesPill(card) {
+    const searchData = card.getAttribute('data-search') || '';
+    const visits = parseInt(card.getAttribute('data-visits') || '0', 10);
+    const isVpn = card.getAttribute('data-vpn') === 'true';
+    const prods = card.getAttribute('data-prods') || '';
+    const topics = card.getAttribute('data-topics') || '';
+
+    if (currentFilter === 'vpn') {
+      return isVpn;
+    } else if (currentFilter === 'recent') {
+      return card.getAttribute('data-recent') === 'true';
+    } else if (currentFilter === 'big-ip') {
+      return prods.includes('big-ip') || prods.includes('rseries') || prods.includes('velos');
+    } else if (currentFilter === 'nginx') {
+      return prods.includes('nginx');
+    } else if (currentFilter === 'f5-xc') {
+      return prods.includes('f5-xc') || prods.includes('distributed-cloud-services');
+    } else if (currentFilter === 'workforce-ai') {
+      return prods.includes('f5-workforce-ai-security') || searchData.includes('surepath') || searchData.includes('workforce ai');
+    } else if (currentFilter === 'sizing') {
+      return topics.includes('sizing-capacity');
+    } else if (currentFilter === 'security') {
+      return topics.includes('security-waf');
+    } else if (currentFilter === 'ai') {
+      return prods.includes('ai-workloads') || prods.includes('f5-ai-gateway') || prods.includes('f5-workforce-ai-security') || searchData.includes('calypso') || searchData.includes('guardrail') || searchData.includes('surepath');
+    } else if (currentFilter === 'top') {
+      return visits > 0;
+    }
+    return true;
+  }
+
   function applyFilters() {
     const q = searchInput.value.toLowerCase().trim();
     const queryTokens = q ? q.split(/\s+/).filter(Boolean) : [];
 
-    cards.forEach(card => {
-      const searchData = card.getAttribute('data-search') || '';
-      const visits = parseInt(card.getAttribute('data-visits') || '0', 10);
-      const isVpn = card.getAttribute('data-vpn') === 'true';
-      const prods = card.getAttribute('data-prods') || '';
-      const topics = card.getAttribute('data-topics') || '';
-      const cardHref = card.getAttribute('href') || '';
-
-      let matchesSearch = queryTokens.length === 0 || queryTokens.every(t => searchData.includes(t));
-      let matchesPill = true;
-      let matchesAiFilter = !aiFilteredUrls || aiFilteredUrls.has(cardHref);
-
-      if (currentFilter === 'vpn') {
-        matchesPill = isVpn;
-      } else if (currentFilter === 'recent') {
-        matchesPill = card.getAttribute('data-recent') === 'true';
-      } else if (currentFilter === 'big-ip') {
-        matchesPill = prods.includes('big-ip') || prods.includes('rseries') || prods.includes('velos');
-      } else if (currentFilter === 'nginx') {
-        matchesPill = prods.includes('nginx');
-      } else if (currentFilter === 'f5-xc') {
-        matchesPill = prods.includes('f5-xc') || prods.includes('distributed-cloud-services');
-      } else if (currentFilter === 'workforce-ai') {
-        matchesPill = prods.includes('f5-workforce-ai-security') || searchData.includes('surepath') || searchData.includes('workforce ai');
-      } else if (currentFilter === 'sizing') {
-        matchesPill = topics.includes('sizing-capacity');
-      } else if (currentFilter === 'security') {
-        matchesPill = topics.includes('security-waf');
-      } else if (currentFilter === 'ai') {
-        matchesPill = prods.includes('ai-workloads') || prods.includes('f5-ai-gateway') || prods.includes('f5-workforce-ai-security') || searchData.includes('calypso') || searchData.includes('guardrail') || searchData.includes('surepath');
-      } else if (currentFilter === 'top') {
-        matchesPill = visits > 0;
+    // Standard browse mode (no text query): show normal Recently Added + Pillars
+    if (queryTokens.length === 0) {
+      if (searchResultsSection) {
+        searchResultsSection.style.display = 'none';
+        searchResultsGrid.innerHTML = '';
       }
 
-      if (matchesSearch && matchesPill && matchesAiFilter) {
+      cards.forEach(card => {
+        const cardHref = card.getAttribute('href') || '';
+        const matchesPill = cardMatchesPill(card);
+        const matchesAiFilter = !aiFilteredUrls || aiFilteredUrls.has(cardHref);
+
+        if (matchesPill && matchesAiFilter) {
+          card.classList.remove('hidden');
+        } else {
+          card.classList.add('hidden');
+        }
+      });
+
+      sections.forEach(sec => {
+        const visibleInSec = sec.querySelectorAll('.bookmark-card:not(.hidden)').length;
+        sec.style.display = visibleInSec > 0 ? '' : 'none';
+      });
+
+      pillars.forEach(pil => {
+        const visibleInPil = pil.querySelectorAll('.bookmark-card:not(.hidden)').length;
+        pil.style.display = visibleInPil > 0 ? '' : 'none';
+      });
+      return;
+    }
+
+    // Active search mode: Tier 1 (visible fields) with automatic Tier 2 (hidden summary) fallback
+    const tier1Matches = new Set();
+    cards.forEach(card => {
+      const cardHref = card.getAttribute('href') || '';
+      const searchData = card.getAttribute('data-search') || '';
+      if (cardMatchesPill(card) && (!aiFilteredUrls || aiFilteredUrls.has(cardHref)) && queryTokens.every(t => searchData.includes(t))) {
+        tier1Matches.add(card);
+      }
+    });
+
+    let usedSummaryFallback = false;
+    let activeMatches = tier1Matches;
+
+    if (tier1Matches.size === 0) {
+      const tier2Matches = new Set();
+      cards.forEach(card => {
+        const cardHref = card.getAttribute('href') || '';
+        if (!cardMatchesPill(card) || (aiFilteredUrls && !aiFilteredUrls.has(cardHref))) return;
+        const searchData = card.getAttribute('data-search') || '';
+        const hiddenSummary = (card.querySelector('.bm-hidden-summary')?.textContent || '').toLowerCase();
+        const combined = searchData + ' ' + hiddenSummary;
+        if (queryTokens.every(t => combined.includes(t))) {
+          tier2Matches.add(card);
+        }
+      });
+      if (tier2Matches.size > 0) {
+        activeMatches = tier2Matches;
+        usedSummaryFallback = true;
+      }
+    }
+
+    // Sync .hidden state on canonical cards (keeps Manage Mode 'Select Visible' accurate)
+    cards.forEach(card => {
+      if (activeMatches.has(card)) {
         card.classList.remove('hidden');
       } else {
         card.classList.add('hidden');
       }
     });
 
-    sections.forEach(sec => {
-      const visibleInSec = sec.querySelectorAll('.bookmark-card:not(.hidden)').length;
-      sec.style.display = visibleInSec > 0 ? '' : 'none';
+    // Hide normal Recently Added & Pillar sections while ranked Search Results view is active
+    pillars.forEach(pil => { pil.style.display = 'none'; });
+
+    // Deduplicate (prefer non-recent canonical card unless 'recent' pill is active) and rank
+    const seenUrls = new Set();
+    const ranked = [];
+    activeMatches.forEach(card => {
+      const isRecentClone = card.getAttribute('data-recent') === 'true';
+      if (currentFilter !== 'recent' && isRecentClone) return;
+      const href = card.getAttribute('href') || '';
+      if (href && seenUrls.has(href)) return;
+      if (href) seenUrls.add(href);
+      ranked.push({
+        card,
+        score: computeSearchScore(card, q, queryTokens),
+        visits: parseInt(card.getAttribute('data-visits') || '0', 10),
+        title: (card.querySelector('.bm-title')?.textContent || '').toLowerCase()
+      });
     });
 
-    pillars.forEach(pil => {
-      const visibleInPil = pil.querySelectorAll('.bookmark-card:not(.hidden)').length;
-      pil.style.display = visibleInPil > 0 ? '' : 'none';
+    ranked.sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      if (b.visits !== a.visits) return b.visits - a.visits;
+      return a.title.localeCompare(b.title);
     });
+
+    if (searchResultsSection && searchResultsGrid) {
+      searchResultsGrid.innerHTML = '';
+      if (ranked.length === 0) {
+        searchResultsTitle.textContent = '🔍 Search Results';
+        searchResultsCount.textContent = '0 bookmarks';
+        const emptyEl = document.createElement('div');
+        emptyEl.style.cssText = 'grid-column: 1 / -1; padding: 28px; text-align: center; color: #94a3b8; background: rgba(15, 23, 42, 0.55); border: 1px dashed rgba(148, 163, 184, 0.25); border-radius: 12px;';
+        emptyEl.textContent = `No bookmarks matched "${searchInput.value.trim()}". Try fewer keywords or ask the AI Copilot.`;
+        searchResultsGrid.appendChild(emptyEl);
+      } else {
+        searchResultsTitle.textContent = usedSummaryFallback
+          ? '🔍 Top Search Results (Extended Summary Match)'
+          : '🔍 Top Search Results';
+        searchResultsCount.textContent = `${ranked.length} ${ranked.length === 1 ? 'bookmark' : 'bookmarks'}`;
+        const frag = document.createDocumentFragment();
+        ranked.forEach(({ card }) => {
+          const clone = card.cloneNode(true);
+          clone.classList.remove('hidden');
+          clone.setAttribute('data-search-clone', 'true');
+          frag.appendChild(clone);
+        });
+        searchResultsGrid.appendChild(frag);
+      }
+      searchResultsSection.style.display = '';
+    }
   }
 
   searchInput.addEventListener('input', () => {
@@ -2843,7 +3013,7 @@ html += r"""
     btnDeleteText.textContent = `Delete Selected (${count})`;
     btnDeleteSelected.disabled = count === 0;
 
-    cards.forEach(card => {
+    document.querySelectorAll('.bookmark-card').forEach(card => {
       const url = card.getAttribute('href') || '';
       if (selectedUrls.has(url)) {
         card.classList.add('selected');
@@ -3629,7 +3799,7 @@ html += r"""
     const prods = bm.tags?.products || [];
     const topics = bm.tags?.topics || [];
     const stypes = bm.tags?.source_types || [];
-    const searchBlob = `${bm.title} ${bm.description || ''} ${summaryText} ${notesText} ${bm.url} ${vpnKw} ${prods.join(' ')} ${topics.join(' ')} ${stypes.join(' ')}`.toLowerCase();
+    const searchBlob = `${bm.title} ${bm.description || ''} ${notesText} ${bm.url} ${vpnKw} ${prods.join(' ')} ${topics.join(' ')} ${stypes.join(' ')}`.toLowerCase();
 
     if (matchingCards.length > 0) {
       // Update all matching cards in-place (including Recently Added clone if present)
@@ -4393,7 +4563,8 @@ html += r"""
     const scored = [];
 
     cards.forEach(card => {
-      const searchData = (card.getAttribute('data-search') || '').toLowerCase();
+      const hiddenSummary = (card.querySelector('.bm-hidden-summary')?.textContent || '').toLowerCase();
+      const searchData = ((card.getAttribute('data-search') || '') + ' ' + hiddenSummary).toLowerCase();
       const title = (card.querySelector('.bm-title')?.textContent || '').toLowerCase();
       const desc = (card.querySelector('.bm-desc')?.textContent || '');
       const url = (card.getAttribute('href') || '').toLowerCase();
